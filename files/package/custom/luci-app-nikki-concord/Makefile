@@ -1,47 +1,59 @@
+# luci-app-nikki-concord: 封装上游 Release 预编译 ipk, 解析 Makefile 时自动取最新版
+# 固定版本: make ... NIKKI_TAG=v0.1.0-r54
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-nikki-concord
-PKG_VERSION:=1.0.0
-PKG_RELEASE:=1
-PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
+NIKKI_REPO:=https://github.com/user-7392/nikki-concord
+NIKKI_ARCH:=aarch64_cortex-a53
+
+# 不走 api.github.com (匿名请求易限流), 直接读 releases/latest 的跳转地址
+ifeq ($(strip $(NIKKI_TAG)),)
+  NIKKI_TAG:=$(shell curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' $(NIKKI_REPO)/releases/latest | sed -n 's|.*/releases/tag/||p')
+endif
+
+# v0.1.0-r54 -> PKG_VERSION=0.1.0  PKG_RELEASE=54
+PKG_VERSION:=$(patsubst v%,%,$(firstword $(subst -, ,$(NIKKI_TAG))))
+PKG_RELEASE:=$(patsubst r%,%,$(word 2,$(subst -, ,$(NIKKI_TAG))))
+
+PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-r$(PKG_RELEASE)_$(NIKKI_ARCH).ipk
+PKG_SOURCE_URL:=$(NIKKI_REPO)/releases/download/$(NIKKI_TAG)
+# 校验值取自同一 Release 的 SHA256SUMS-r<N>-all
+PKG_HASH:=$(shell curl -fsSL --retry 3 $(PKG_SOURCE_URL)/SHA256SUMS-r$(PKG_RELEASE)-all | awk '$$2 == "$(PKG_SOURCE)" {print $$1}')
+
+PKG_LICENSE:=GPL-3.0-or-later
 
 include $(INCLUDE_DIR)/package.mk
 
-define Package/luci-app-nikki-concord
+# 预编译二进制, 不做 strip
+STRIP:=:
+RSTRIP:=:
+
+define Package/$(PKG_NAME)
   SECTION:=luci
   CATEGORY:=LuCI
+  SUBMENU:=3. Applications
   TITLE:=Nikki Concord
-  DEPENDS:=+luci-base +rpcd-mod-ucode +ucode-mod-uci \
-    +ca-bundle +curl +yq +busybox +ip-full +jsonfilter \
-    +firewall4 +nftables-json +kmod-inet-diag \
-    +kmod-nft-socket +kmod-nft-tproxy +kmod-tun +kmod-dummy
-  PKGARCH:=aarch64_cortex-a53
+  URL:=$(NIKKI_REPO)
+  DEPENDS:=@aarch64 +luci-base +rpcd-mod-ucode +ucode-mod-uci +ca-bundle +curl \
+	+yq +busybox +ip-full +jsonfilter +firewall4 +nftables-json \
+	+kmod-inet-diag +kmod-nft-socket +kmod-nft-tproxy +kmod-tun +kmod-dummy
+  PKGARCH:=$(NIKKI_ARCH)
 endef
 
-define Package/luci-app-nikki-concord/description
-  Nikki Concord, packaged from the latest upstream AArch64 Cortex-A53 IPK.
+define Package/$(PKG_NAME)/description
+  Nikki Concord (Concord core + LuCI + Zashboard), repackaged from the upstream release.
 endef
 
+define Package/$(PKG_NAME)/conffiles
+/etc/config/nikkic
+/etc/nikkic/mixin.yaml
+/etc/nikkic/profiles/default.yaml
+endef
+
+# 上游的 ipk 是 tar.gz, 不是 ar 归档
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	set -e; \
-	API='https://api.github.com/repos/user-7392/nikki-concord/releases/latest'; \
-	JSON="$$(curl -fsSL -H 'Accept: application/vnd.github+json' -H 'User-Agent: OpenWrt-CI' "$$API")"; \
-	ASSET=$$(printf '%s' "$$JSON" | jq -r '.assets[] | select(.name | test("_aarch64_cortex-a53[.]ipk$$")) | [.name,.browser_download_url,(.digest // "")] | @tsv' | head -n1); \
-	test -n "$$ASSET" || { echo 'No AArch64 Cortex-A53 IPK in latest Nikki Concord release' >&2; exit 1; }; \
-	NAME=$$(printf '%s' "$$ASSET" | cut -f1); URL=$$(printf '%s' "$$ASSET" | cut -f2); DIGEST=$$(printf '%s' "$$ASSET" | cut -f3); \
-	echo "Downloading latest Nikki Concord: $$NAME"; \
-	curl -fL --retry 3 "$$URL" -o $(PKG_BUILD_DIR)/nikki-concord.ipk; \
-	if [ -n "$$DIGEST" ]; then EXPECTED=$${DIGEST#sha256:}; \
-	else \
-		TAG=$$(printf '%s' "$$JSON" | jq -r '.tag_name'); \
-		SUM_URL="https://github.com/user-7392/nikki-concord/releases/download/$$TAG/SHA256SUMS-$$TAG-all"; \
-		EXPECTED=$$(curl -fsSL "$$SUM_URL" | awk -v n="$$NAME" '$$2==n || $$2=="*"n {print $$1; exit}'); \
-	fi; \
-	test -n "$$EXPECTED" || { echo 'Missing SHA256 for Nikki Concord IPK' >&2; exit 1; }; \
-	printf '%s  %s\\n' "$$EXPECTED" '$(PKG_BUILD_DIR)/nikki-concord.ipk' | sha256sum -c -; \
-	cd $(PKG_BUILD_DIR) && ar x nikki-concord.ipk; \
-	test -f $(PKG_BUILD_DIR)/data.tar.gz || { echo 'IPK data.tar.gz missing' >&2; exit 1; }
+	$(TAR) -C $(PKG_BUILD_DIR) -xzf $(DL_DIR)/$(PKG_SOURCE)
 endef
 
 define Build/Configure
@@ -50,8 +62,8 @@ endef
 define Build/Compile
 endef
 
-define Package/luci-app-nikki-concord/install
-	$(TAR) -xzf $(PKG_BUILD_DIR)/data.tar.gz -C $(1)
+define Package/$(PKG_NAME)/install
+	$(TAR) -C $(1) -xzf $(PKG_BUILD_DIR)/data.tar.gz
 endef
 
-$(eval $(call BuildPackage,luci-app-nikki-concord))
+$(eval $(call BuildPackage,$(PKG_NAME)))
