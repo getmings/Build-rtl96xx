@@ -50,7 +50,7 @@ on:
         type: boolean
         default: true
       NIKKI_CONCORD:
-        description: '集成 Nikki Concord（获取 GitHub 最新正式版，默认关闭）'
+        description: '集成 Nikki Concord（最新正式版，并预置Country.mmdb，默认关闭）'
         required: false
         type: boolean
         default: false
@@ -252,7 +252,16 @@ jobs:
           cp -a "$GITHUB_WORKSPACE/files/package/custom/luci-app-nikki-concord" ./package/custom/
           # Nikki Concord：通过预编译 A53 IPK 封装集成，自动追踪上游 Latest Release
           echo "CONFIG_PACKAGE_luci-app-nikki-concord=y" >> .config
-          echo "Nikki Concord 启用 (最新上游版本)"
+          # 预置 Country.mmdb 到 Concord 运行目录（core.sh 以 -d /etc/nikkic/run/core 启动内核）
+          mkdir -p ./files/etc/nikkic/run/core
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
+            -o ./files/etc/nikkic/run/core/Country.mmdb
+          test -s ./files/etc/nikkic/run/core/Country.mmdb
+          chmod 644 ./files/etc/nikkic/run/core/Country.mmdb
+          ls -lh ./files/etc/nikkic/run/core/Country.mmdb
+          echo "Nikki Concord 启用 (最新上游版本) + Country.mmdb 已预置"
+
 
       - name: 自定义设置
         run: |
