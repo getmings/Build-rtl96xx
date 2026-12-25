@@ -59,6 +59,7 @@ CONFIG_PACKAGE_luci-theme-shadcn=y
 CONFIG_PACKAGE_luci-theme-vantage=y
 CONFIG_PACKAGE_luci-theme-carbon=y
 CONFIG_PACKAGE_luci-theme-xxstyle=y
+CONFIG_PACKAGE_luci-app-xxstyle=y    #theme-xxstyle主页
 #删除插件
 CONFIG_PACKAGE_luci-app-attendedsysupgrade=n
 CONFIG_PACKAGE_luci-app-wol=n
