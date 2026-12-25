@@ -3,7 +3,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-nikki-concord
-NIKKI_REPO:=https://github.com/user-7392/nikki-concord
+NIKKI_REPO:=https://github.com/xianren78/nikki-concord
 NIKKI_ARCH:=aarch64_cortex-a53
 
 # 不走 api.github.com (匿名请求易限流), 直接读 releases/latest 的跳转地址
