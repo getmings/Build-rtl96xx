@@ -59,9 +59,9 @@ UPDATE_PACKAGE "luci-theme-carbon" "mrjoechen/luci-theme-carbon" "main"
 UPDATE_PACKAGE "luci-theme-xxstyle" "xxosdev/luci-theme-xxstyle" "main"
 
 # honk代理 两选一
-#UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
-#UPDATE_PACKAGE "vmlinux-btf" "QiuSimons/vmlinux-btf" "master"
-UPDATE_PACKAGE "openwrt-honk" "kenzok8/openwrt-honk" "main"
+UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
+UPDATE_PACKAGE "vmlinux-btf" "QiuSimons/vmlinux-btf" "master"
+#UPDATE_PACKAGE "openwrt-honk" "kenzok8/openwrt-honk" "main"
 
 
 # UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
