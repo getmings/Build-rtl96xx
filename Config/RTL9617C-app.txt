@@ -4,7 +4,7 @@
 # -------luci-app-honk--------#
 #CONFIG_PACKAGE_luci-app-honk=y
 
-#CONFIG_PACKAGE_luci-app-daeuniverse=y
+CONFIG_PACKAGE_luci-app-daeuniverse=y
 #CONFIG_KERNEL_DEBUG_INFO_BTF=y
 #CONFIG_KERNEL_DEBUG_INFO=y
 # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
