@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 VIKINGYFY
 
-#CI项目（RTL9617C 单文件版：原 RTL9617C.yml + WRT-CORE-RTL.yml 合并）
+#CI项目（RTL9617C 单文件版：原 RTL9617C.yml + WRT-CORE-RTL.yml 合并，已加入 dl / build_dir 缓存与开关）
 name: RTL9617C
 
 #CI计划
@@ -44,6 +44,21 @@ on:
         options:
           - xgpon
           - epon-d10g
+      ENABLE_DL_CACHE:
+        description: '启用 dl 源码下载缓存（按周轮转）'
+        required: false
+        type: boolean
+        default: true
+      ENABLE_BUILD_DIR_CACHE:
+        description: '启用 build_dir 编译中间目录缓存（加快增量编译，体积较大）'
+        required: false
+        type: boolean
+        default: true
+      IGNORE_CACHE:
+        description: '忽略全部缓存强制重编（不恢复 tool/dl/build_dir 缓存）'
+        required: false
+        type: boolean
+        default: false
       upload_release:
         description: '发布到 GitHub Release（默认发布；不勾选则放到 Actions Artifacts）'
         required: false
@@ -86,7 +101,6 @@ env:
   WRT_DEVICE: ${{inputs.DEVICE || 'youhua_pt1500_h10_2p5g'}}
   #PON 线路协议（手动触发时在界面选择；自动触发时用默认值）
   WRT_PON_MODE: ${{inputs.PON_MODE || 'xgpon'}}
-  #源码分支
   #源码分支：随所选源码自动匹配（lyq1996 用 refactor，其余默认 master；以后加新源码在这里补一条）
   WRT_BRANCH: ${{inputs.SOURCE == 'lyq1996/rtl9617c-openwrt' && 'refactor' || 'master'}}
   #默认主题
@@ -103,6 +117,11 @@ env:
   WRT_PW: 无
   # ============================================================
 
+  #缓存开关
+  WRT_ENABLE_DL_CACHE: ${{ inputs.ENABLE_DL_CACHE != false }}
+  WRT_ENABLE_BUILD_DIR_CACHE: ${{ inputs.ENABLE_BUILD_DIR_CACHE != false }}
+  WRT_IGNORE_CACHE: ${{ inputs.IGNORE_CACHE || false }}
+
   #插件调整（手动触发时输入）
   WRT_PACKAGE: ${{inputs.PACKAGE}}
   #仅输出配置文件
@@ -110,7 +129,7 @@ env:
   #是否打包插件包（手动触发时勾选；自动触发时不打包）
   WRT_PACK_PKG: ${{inputs.PACK_PACKAGES || false}}
   WRT_NIKKI_CONCORD: ${{inputs.NIKKI_CONCORD || false}}
-  
+
 
 jobs:
   # 固定 24.04：wfo/pe-offload 固件构建需要 clang-18/lld-18（Makefile 优先选用带版本号工具），
@@ -121,6 +140,10 @@ jobs:
     outputs:
       cache_prefix: ${{steps.initialize-values.outputs.cache_prefix}}
       cache_key: ${{steps.clone-code.outputs.cache_key}}
+      dl_cache_prefix: ${{steps.initialize-values.outputs.dl_cache_prefix}}
+      dl_cache_key: ${{steps.clone-code.outputs.dl_cache_key}}
+      builddir_cache_prefix: ${{steps.initialize-values.outputs.builddir_cache_prefix}}
+      builddir_cache_key: ${{steps.clone-code.outputs.builddir_cache_key}}
     steps:
       - name: Checkout Projects
         uses: actions/checkout@main
@@ -167,7 +190,10 @@ jobs:
           WRT_CACHE_SOURCE=${WRT_SOURCE//\//-}
           WRT_CACHE_BRANCH=${WRT_BRANCH//\//-}
           WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
-          WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
+          # 三层缓存使用独立前缀，避免 cache-rollover 互相误删
+          WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET-tool"
+          WRT_DL_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET-dl"
+          WRT_BUILDDIR_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET-builddir-$WRT_DEVICE"
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}
 
           {
@@ -175,6 +201,8 @@ jobs:
             echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}"
             echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")"
             echo "WRT_CACHE_PREFIX=$WRT_CACHE_PREFIX"
+            echo "WRT_DL_CACHE_PREFIX=$WRT_DL_CACHE_PREFIX"
+            echo "WRT_BUILDDIR_CACHE_PREFIX=$WRT_BUILDDIR_CACHE_PREFIX"
             echo "WRT_CACHE_TARGET=$WRT_CACHE_TARGET"
             echo "WRT_SUBTARGET=$WRT_SUBTARGET"
             echo "WRT_TARGET=$WRT_TARGET"
@@ -183,6 +211,8 @@ jobs:
             echo "WRT_LIST=none"
           } >> "$GITHUB_ENV"
           echo "cache_prefix=$WRT_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
+          echo "dl_cache_prefix=$WRT_DL_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
+          echo "builddir_cache_prefix=$WRT_BUILDDIR_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
 
       - name: 克隆代码
         id: clone-code
@@ -191,9 +221,36 @@ jobs:
 
           cd ./wrt/
           WRT_HASH=$(git rev-parse HEAD)
-          echo "WRT_HASH=$WRT_HASH" >> $GITHUB_ENV
-          echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH" >> $GITHUB_ENV
+          WRT_DL_CACHE_KEY="$WRT_DL_CACHE_PREFIX-$(TZ=UTC-8 date +%Y%W)"
+          # build_dir 缓存键：源码 commit + 机型 + 关键配置/脚本/补丁内容 hash
+          CFG_HASH=$( (
+            printf '%s\n' "$WRT_DEVICE" "$WRT_PON_MODE" "$WRT_NIKKI_CONCORD" "$WRT_PACKAGE"
+            cat "$GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt" \
+                "$GITHUB_WORKSPACE/Config/RTL9617C-app.txt" \
+                "$GITHUB_WORKSPACE/Scripts/Packages.sh" \
+                "$GITHUB_WORKSPACE/Scripts/Handles.sh" \
+                "$GITHUB_WORKSPACE/Scripts/Settings.sh" \
+                "$GITHUB_WORKSPACE/.github/scripts/prepare-i2c-tools.sh" \
+                "$GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh" \
+                "$GITHUB_WORKSPACE/.github/scripts/prepare-rust.sh" \
+                "$GITHUB_WORKSPACE/files/310-mtd-xtx.patch" 2>/dev/null || true
+          ) | sha256sum | cut -c1-12 )
+          WRT_BUILDDIR_CACHE_KEY="$WRT_BUILDDIR_CACHE_PREFIX-${WRT_HASH:0:12}-$CFG_HASH"
+
+          {
+            echo "WRT_HASH=$WRT_HASH"
+            echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH"
+            echo "WRT_DL_CACHE_KEY=$WRT_DL_CACHE_KEY"
+            echo "WRT_BUILDDIR_CACHE_KEY=$WRT_BUILDDIR_CACHE_KEY"
+          } >> "$GITHUB_ENV"
           echo "cache_key=$WRT_CACHE_PREFIX-$WRT_HASH" >> "$GITHUB_OUTPUT"
+          echo "dl_cache_key=$WRT_DL_CACHE_KEY" >> "$GITHUB_OUTPUT"
+          echo "builddir_cache_key=$WRT_BUILDDIR_CACHE_KEY" >> "$GITHUB_OUTPUT"
+
+          echo "tool cache key: $WRT_CACHE_PREFIX-$WRT_HASH"
+          echo "dl cache key: $WRT_DL_CACHE_KEY (enabled=$WRT_ENABLE_DL_CACHE)"
+          echo "build_dir cache key: $WRT_BUILDDIR_CACHE_KEY (enabled=$WRT_ENABLE_BUILD_DIR_CACHE)"
+          echo "ignore cache: $WRT_IGNORE_CACHE"
 
           # GitHub Action 移除国内下载源
           PROJECT_MIRRORS_FILE="./scripts/projectsmirrors.json"
@@ -207,7 +264,7 @@ jobs:
 
       - name: Restore Build Cache
         id: cache-restore
-        if: ${{ env.WRT_TEST != 'true' }}
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_IGNORE_CACHE != 'true' }}
         uses: actions/cache/restore@main
         with:
           key: ${{env.WRT_CACHE_KEY}}
@@ -217,15 +274,49 @@ jobs:
             ./wrt/staging_dir/host*
             ./wrt/staging_dir/tool*
 
+      - name: Restore dl Cache
+        id: dl-cache-restore
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_IGNORE_CACHE != 'true' && env.WRT_ENABLE_DL_CACHE == 'true' }}
+        uses: actions/cache/restore@main
+        with:
+          key: ${{env.WRT_DL_CACHE_KEY}}
+          restore-keys: ${{env.WRT_DL_CACHE_PREFIX}}-
+          path: ./wrt/dl
+
+      - name: Restore build_dir Cache
+        id: builddir-cache-restore
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_IGNORE_CACHE != 'true' && env.WRT_ENABLE_BUILD_DIR_CACHE == 'true' }}
+        uses: actions/cache/restore@main
+        with:
+          key: ${{env.WRT_BUILDDIR_CACHE_KEY}}
+          restore-keys: ${{env.WRT_BUILDDIR_CACHE_PREFIX}}-
+          path: ./wrt/build_dir
+
       - name: 准备还原的构建缓存
-        if: ${{ env.WRT_TEST != 'true' && steps.cache-restore.outputs.cache-matched-key != '' }}
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_IGNORE_CACHE != 'true' && (steps.cache-restore.outputs.cache-matched-key != '' || steps.dl-cache-restore.outputs.cache-matched-key != '' || steps.builddir-cache-restore.outputs.cache-matched-key != '') }}
         run: |
-          find "./wrt/staging_dir" -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
-            find "$DIR" -type f -exec touch {} +
-          done
-          mkdir -p ./wrt/tmp
-          echo "1" > ./wrt/tmp/.build
-          echo "restored build cache: ${{steps.cache-restore.outputs.cache-matched-key}}"
+          if [ "${{ steps.cache-restore.outputs.cache-matched-key }}" != "" ]; then
+            find "./wrt/staging_dir" -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
+              find "$DIR" -type f -exec touch {} +
+            done
+            mkdir -p ./wrt/tmp
+            echo "1" > ./wrt/tmp/.build
+            echo "restored tool cache: ${{steps.cache-restore.outputs.cache-matched-key}}"
+          fi
+
+          if [ "${{ steps.dl-cache-restore.outputs.cache-matched-key }}" != "" ]; then
+            echo "restored dl cache: ${{steps.dl-cache-restore.outputs.cache-matched-key}} (exact=${{steps.dl-cache-restore.outputs.cache-hit}})"
+          fi
+
+          # 仅当 build_dir 精确命中（源码 commit + 机型 + 配置 hash 全一致）时刷新编译戳；
+          # 部分命中或 miss 时由 make 自行判断，避免配置变化却沿用旧目标文件
+          if [ "${{ steps.builddir-cache-restore.outputs.cache-hit }}" = "true" ]; then
+            echo "build_dir 精确命中，刷新 stamp 时间戳"
+            find ./wrt/build_dir -type f -name '.*built*' -print0 2>/dev/null | xargs -0 -r touch || true
+            find ./wrt/build_dir -type f -name '*.stamp' -print0 2>/dev/null | xargs -0 -r touch || true
+          elif [ "${{ steps.builddir-cache-restore.outputs.cache-matched-key }}" != "" ]; then
+            echo "build_dir 部分命中 (${{steps.builddir-cache-restore.outputs.cache-matched-key}})，不强刷 stamp"
+          fi
 
       - name: 更新 Feeds
         run: |
@@ -262,7 +353,6 @@ jobs:
           ls -lh ./files/etc/nikkic/run/core/Country.mmdb
           echo "Nikki Concord 启用 (最新上游版本) + Country.mmdb 已预置"
 
-
       - name: 自定义设置
         run: |
           cd ./wrt/
@@ -281,7 +371,12 @@ jobs:
           # 追加所选机型到 .config 最后
           printf '\nCONFIG_TARGET_taurus_generic_DEVICE_%s=y\n' "$WRT_DEVICE" >> .config
 
-          make defconfig -j$(nproc) && make clean -j$(nproc)
+          # 若启用并存在还原的 build_dir 缓存，跳过 make clean 防止清空 build_dir
+          if [ "$WRT_ENABLE_BUILD_DIR_CACHE" = "true" ] && [ "$WRT_IGNORE_CACHE" != "true" ] && [ -d ./build_dir ]; then
+            make defconfig -j$(nproc)
+          else
+            make defconfig -j$(nproc) && make clean -j$(nproc)
+          fi
 
       - name: RTL9617c xtx补丁 和部分设置
         if: ${{ env.WRT_TEST != 'true' }}
@@ -299,7 +394,6 @@ jobs:
             echo "::warning::未找到 $PON_CFG，PON 线路协议未修改"
           fi
 
-
       - name: 准备 Rust 工具链
         if: ${{ env.WRT_TEST != 'true' }}
         run: |
@@ -313,6 +407,15 @@ jobs:
           cd ./wrt/
 
           make download -j$(nproc)
+          find dl -size -1024c -type f -delete 2>/dev/null || true
+
+      - name: 保存 dl 缓存
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_ENABLE_DL_CACHE == 'true' && steps.dl-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@main
+        continue-on-error: true
+        with:
+          key: ${{env.WRT_DL_CACHE_KEY}}
+          path: ./wrt/dl
 
       - name: 编译固件
         if: ${{ env.WRT_TEST != 'true' }}
@@ -343,12 +446,21 @@ jobs:
       - name: 保存构建缓存
         if: ${{ env.WRT_TEST != 'true' && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@main
+        continue-on-error: true
         with:
           key: ${{env.WRT_CACHE_KEY}}
           path: |
             ./wrt/.ccache
             ./wrt/staging_dir/host*
             ./wrt/staging_dir/tool*
+
+      - name: 保存 build_dir 缓存
+        if: ${{ env.WRT_TEST != 'true' && success() && env.WRT_ENABLE_BUILD_DIR_CACHE == 'true' && steps.builddir-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@main
+        continue-on-error: true
+        with:
+          key: ${{env.WRT_BUILDDIR_CACHE_KEY}}
+          path: ./wrt/build_dir
 
       - name: 机器信息
         run: |
@@ -454,29 +566,54 @@ jobs:
       GH_REPO: ${{github.repository}}
       WRT_CACHE_PREFIX: ${{needs.core.outputs.cache_prefix}}
       WRT_CACHE_KEY: ${{needs.core.outputs.cache_key}}
+      WRT_DL_CACHE_PREFIX: ${{needs.core.outputs.dl_cache_prefix}}
+      WRT_DL_CACHE_KEY: ${{needs.core.outputs.dl_cache_key}}
+      WRT_BUILDDIR_CACHE_PREFIX: ${{needs.core.outputs.builddir_cache_prefix}}
+      WRT_BUILDDIR_CACHE_KEY: ${{needs.core.outputs.builddir_cache_key}}
+      WRT_ENABLE_DL_CACHE: ${{ inputs.ENABLE_DL_CACHE != false }}
+      WRT_ENABLE_BUILD_DIR_CACHE: ${{ inputs.ENABLE_BUILD_DIR_CACHE != false }}
     steps:
       - name: Roll Build Cache
         run: |
           set -euo pipefail
 
-          CURRENT_CACHE_KEYS=$(gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_KEY" --ref "$GITHUB_REF" --limit 100 --json key --jq '.[].key')
-          CURRENT_CACHE_FOUND=0
-          while IFS= read -r CACHE_KEY; do
-            if [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ]; then
-              CURRENT_CACHE_FOUND=1
-              break
-            fi
-          done <<< "$CURRENT_CACHE_KEYS"
+          roll_cache() {
+            local LABEL="$1"
+            local PREFIX="$2"
+            local CURRENT_KEY="$3"
 
-          if [ "$CURRENT_CACHE_FOUND" -ne 1 ]; then
-            echo "skip cache rollover: current cache is not available yet"
-            exit 0
+            [ -n "$PREFIX" ] && [ -n "$CURRENT_KEY" ] || return 0
+
+            local CURRENT_CACHE_KEYS
+            CURRENT_CACHE_KEYS=$(gh cache list --repo "$GH_REPO" --key "$CURRENT_KEY" --ref "$GITHUB_REF" --limit 100 --json key --jq '.[].key')
+            local FOUND=0
+            while IFS= read -r CACHE_KEY; do
+              if [ "$CACHE_KEY" = "$CURRENT_KEY" ]; then
+                FOUND=1
+                break
+              fi
+            done <<< "$CURRENT_CACHE_KEYS"
+
+            if [ "$FOUND" -ne 1 ]; then
+              echo "skip $LABEL cache rollover: current cache ($CURRENT_KEY) is not available yet"
+              return 0
+            fi
+
+            gh cache list --repo "$GH_REPO" --key "$PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key --jq '.[] | [.id, .key] | @tsv' |
+              while IFS=$'\t' read -r CACHE_ID CACHE_KEY; do
+                [ -n "$CACHE_ID" ] || continue
+                [ "$CACHE_KEY" = "$CURRENT_KEY" ] && continue
+                gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
+                  echo "warning: failed to delete $LABEL cache $CACHE_ID ($CACHE_KEY)"
+              done
+          }
+
+          roll_cache "tool" "$WRT_CACHE_PREFIX" "$WRT_CACHE_KEY"
+
+          if [ "$WRT_ENABLE_DL_CACHE" = "true" ]; then
+            roll_cache "dl" "$WRT_DL_CACHE_PREFIX" "$WRT_DL_CACHE_KEY"
           fi
 
-          gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key --jq '.[] | [.id, .key] | @tsv' |
-            while IFS=$'\t' read -r CACHE_ID CACHE_KEY; do
-              [ -n "$CACHE_ID" ] || continue
-              [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ] && continue
-              gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
-                echo "warning: failed to delete cache $CACHE_ID ($CACHE_KEY)"
-            done
+          if [ "$WRT_ENABLE_BUILD_DIR_CACHE" = "true" ]; then
+            roll_cache "build_dir" "$WRT_BUILDDIR_CACHE_PREFIX" "$WRT_BUILDDIR_CACHE_KEY"
+          fi
