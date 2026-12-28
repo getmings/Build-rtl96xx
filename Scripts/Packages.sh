@@ -67,8 +67,8 @@ UPDATE_PACKAGE "vmlinux-btf" "QiuSimons/vmlinux-btf" "master"
 # UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
 # nikki改concord核心
 # RTL9617C：仅 NIKKI_CONCORD 选 3 时拉取；其他工作流未设置该变量，照常拉取
-if [[ -z "${WRT_NIKKI_CONCORD:-}" || "$WRT_NIKKI_CONCORD" == "3-luci-app-nikki" ]]; then
-	UPDATE_PACKAGE "nikki" "getmings/OpenWrt-nikki" "nikki-concord"
+if [[ -z "${WRT_NIKKI_CONCORD:-}" || "$WRT_NIKKI_CONCORD" == "3-luci-app-nikkic" ]]; then
+	UPDATE_PACKAGE "nikki" "getmings/OpenWrt-nikki" "nikkic"
 fi
 
 UPDATE_PACKAGE "openclash" "vernesong/OpenClash" "dev" "pkg"
