@@ -67,7 +67,7 @@ on:
         options:
           - '1-关闭'
           - '2-luci-app-nikki-concord'
-          - '3-luci-app-nikki'
+          - '3-luci-app-nikkic'
       PACK_PACKAGES:
         description: '同时打包编译出的插件包（ipk/apk）为 tar，随固件一起上传（默认关闭）'
         required: false
@@ -291,7 +291,7 @@ jobs:
           $GITHUB_WORKSPACE/.github/scripts/prepare-i2c-tools.sh
 
       - name: 集成 Nikki + Concord
-        if: ${{ env.WRT_NIKKI_CONCORD == '2-luci-app-nikki-concord' || env.WRT_NIKKI_CONCORD == '3-luci-app-nikki' }}
+        if: ${{ env.WRT_NIKKI_CONCORD == '2-luci-app-nikki-concord' || env.WRT_NIKKI_CONCORD == '3-luci-app-nikkic' }}
         run: |
           cd ./wrt/
           if [ "$WRT_NIKKI_CONCORD" = "2-luci-app-nikki-concord" ]; then
@@ -302,10 +302,10 @@ jobs:
             # core.sh 以 -d /etc/nikkic/run/core 启动内核
             RUN_DIR="./files/etc/nikkic/run/core"
           else
-            # OpenWrt-nikki 改 Concord 核心（源码由 Packages.sh 拉取），依赖自动带上 nikki / concord
-            echo "CONFIG_PACKAGE_luci-app-nikki=y" >> .config
-            # nikki.init 以 -d /etc/nikki/run 启动内核
-            RUN_DIR="./files/etc/nikki/run"
+            # OpenWrt-nikki 改 Concord 核心（源码由 Packages.sh 拉取），依赖自动带上 nikkic / concord
+            echo "CONFIG_PACKAGE_luci-app-nikkic=y" >> .config
+            # nikkic.init 以 -d /etc/nikkic/run 启动内核
+            RUN_DIR="./files/etc/nikkic/run"
           fi
 
           # 预置 Country.mmdb 到内核运行目录
