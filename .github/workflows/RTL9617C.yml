@@ -63,7 +63,7 @@ on:
         description: 'Nikki + Concord 核心（启用时预置 Country.mmdb，默认关闭）'
         required: false
         type: choice
-        default: '1-关闭'
+        default: '3-luci-app-nikkic'
         options:
           - '1-关闭'
           - '2-luci-app-nikki-concord'
