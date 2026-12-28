@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 VIKINGYFY
 
-#CI项目（RTL9617C 单文件版：原 RTL9617C.yml + WRT-CORE-RTL.yml 合并）
+#CI项目（RTL9617C 单文件版：原 RTL9617C.yml + WRT-CORE-RTL.yml 合并，已加入 dl 缓存与开关）
 name: RTL9617C
 
 #CI计划
@@ -44,16 +44,30 @@ on:
         options:
           - xgpon
           - epon-d10g
+      ENABLE_DL_CACHE:
+        description: '启用 dl 源码下载缓存（按周轮转）'
+        required: false
+        type: boolean
+        default: true
+      IGNORE_CACHE:
+        description: '忽略全部缓存强制重编（不恢复 tool/dl 缓存）'
+        required: false
+        type: boolean
+        default: false
       upload_release:
         description: '发布到 GitHub Release（默认发布；不勾选则放到 Actions Artifacts）'
         required: false
         type: boolean
         default: true
       NIKKI_CONCORD:
-        description: '集成 Nikki Concord（获取 GitHub 最新正式版，默认关闭）'
+        description: 'Nikki + Concord 核心（启用时预置 Country.mmdb，默认关闭）'
         required: false
-        type: boolean
-        default: false
+        type: choice
+        default: '1-关闭'
+        options:
+          - '1-关闭'
+          - '2-luci-app-nikki-concord'
+          - '3-luci-app-nikki'
       PACK_PACKAGES:
         description: '同时打包编译出的插件包（ipk/apk）为 tar，随固件一起上传（默认关闭）'
         required: false
@@ -86,7 +100,6 @@ env:
   WRT_DEVICE: ${{inputs.DEVICE || 'youhua_pt1500_h10_2p5g'}}
   #PON 线路协议（手动触发时在界面选择；自动触发时用默认值）
   WRT_PON_MODE: ${{inputs.PON_MODE || 'xgpon'}}
-  #源码分支
   #源码分支：随所选源码自动匹配（lyq1996 用 refactor，其余默认 master；以后加新源码在这里补一条）
   WRT_BRANCH: ${{inputs.SOURCE == 'lyq1996/rtl9617c-openwrt' && 'refactor' || 'master'}}
   #默认主题
@@ -103,14 +116,18 @@ env:
   WRT_PW: 无
   # ============================================================
 
+  #缓存开关
+  WRT_ENABLE_DL_CACHE: ${{ inputs.ENABLE_DL_CACHE != false }}
+  WRT_IGNORE_CACHE: ${{ inputs.IGNORE_CACHE || false }}
+
   #插件调整（手动触发时输入）
   WRT_PACKAGE: ${{inputs.PACKAGE}}
   #仅输出配置文件
   WRT_TEST: ${{inputs.TEST || false}}
   #是否打包插件包（手动触发时勾选；自动触发时不打包）
   WRT_PACK_PKG: ${{inputs.PACK_PACKAGES || false}}
-  WRT_NIKKI_CONCORD: ${{inputs.NIKKI_CONCORD || false}}
-  
+  WRT_NIKKI_CONCORD: ${{inputs.NIKKI_CONCORD || '1-关闭'}}
+
 
 jobs:
   # 固定 24.04：wfo/pe-offload 固件构建需要 clang-18/lld-18（Makefile 优先选用带版本号工具），
@@ -121,6 +138,8 @@ jobs:
     outputs:
       cache_prefix: ${{steps.initialize-values.outputs.cache_prefix}}
       cache_key: ${{steps.clone-code.outputs.cache_key}}
+      dl_cache_prefix: ${{steps.initialize-values.outputs.dl_cache_prefix}}
+      dl_cache_key: ${{steps.clone-code.outputs.dl_cache_key}}
     steps:
       - name: Checkout Projects
         uses: actions/checkout@main
@@ -131,7 +150,7 @@ jobs:
         run: |
           sudo apt-get -yqq purge firefox
           sudo apt-get -yqq update
-          sudo apt-get -yqq full-upgrade
+          # sudo apt-get -yqq full-upgrade
           sudo apt-get -yqq autoremove --purge
           sudo apt-get -yqq autoclean
           sudo apt-get -yqq clean
@@ -167,7 +186,9 @@ jobs:
           WRT_CACHE_SOURCE=${WRT_SOURCE//\//-}
           WRT_CACHE_BRANCH=${WRT_BRANCH//\//-}
           WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
-          WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
+          # 两层缓存使用独立前缀，避免 cache-rollover 互相误删
+          WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET-tool"
+          WRT_DL_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET-dl"
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}
 
           {
@@ -175,6 +196,7 @@ jobs:
             echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}"
             echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")"
             echo "WRT_CACHE_PREFIX=$WRT_CACHE_PREFIX"
+            echo "WRT_DL_CACHE_PREFIX=$WRT_DL_CACHE_PREFIX"
             echo "WRT_CACHE_TARGET=$WRT_CACHE_TARGET"
             echo "WRT_SUBTARGET=$WRT_SUBTARGET"
             echo "WRT_TARGET=$WRT_TARGET"
@@ -183,6 +205,7 @@ jobs:
             echo "WRT_LIST=none"
           } >> "$GITHUB_ENV"
           echo "cache_prefix=$WRT_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
+          echo "dl_cache_prefix=$WRT_DL_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
 
       - name: 克隆代码
         id: clone-code
@@ -191,9 +214,18 @@ jobs:
 
           cd ./wrt/
           WRT_HASH=$(git rev-parse HEAD)
-          echo "WRT_HASH=$WRT_HASH" >> $GITHUB_ENV
-          echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH" >> $GITHUB_ENV
+          WRT_DL_CACHE_KEY="$WRT_DL_CACHE_PREFIX-$(TZ=UTC-8 date +%Y%W)"
+          {
+            echo "WRT_HASH=$WRT_HASH"
+            echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH"
+            echo "WRT_DL_CACHE_KEY=$WRT_DL_CACHE_KEY"
+          } >> "$GITHUB_ENV"
           echo "cache_key=$WRT_CACHE_PREFIX-$WRT_HASH" >> "$GITHUB_OUTPUT"
+          echo "dl_cache_key=$WRT_DL_CACHE_KEY" >> "$GITHUB_OUTPUT"
+
+          echo "tool cache key: $WRT_CACHE_PREFIX-$WRT_HASH"
+          echo "dl cache key: $WRT_DL_CACHE_KEY (enabled=$WRT_ENABLE_DL_CACHE)"
+          echo "ignore cache: $WRT_IGNORE_CACHE"
 
           # GitHub Action 移除国内下载源
           PROJECT_MIRRORS_FILE="./scripts/projectsmirrors.json"
@@ -207,7 +239,7 @@ jobs:
 
       - name: Restore Build Cache
         id: cache-restore
-        if: ${{ env.WRT_TEST != 'true' }}
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_IGNORE_CACHE != 'true' }}
         uses: actions/cache/restore@main
         with:
           key: ${{env.WRT_CACHE_KEY}}
@@ -217,15 +249,14 @@ jobs:
             ./wrt/staging_dir/host*
             ./wrt/staging_dir/tool*
 
-      - name: 准备还原的构建缓存
-        if: ${{ env.WRT_TEST != 'true' && steps.cache-restore.outputs.cache-matched-key != '' }}
-        run: |
-          find "./wrt/staging_dir" -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
-            find "$DIR" -type f -exec touch {} +
-          done
-          mkdir -p ./wrt/tmp
-          echo "1" > ./wrt/tmp/.build
-          echo "restored build cache: ${{steps.cache-restore.outputs.cache-matched-key}}"
+      - name: Restore dl Cache
+        id: dl-cache-restore
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_IGNORE_CACHE != 'true' && env.WRT_ENABLE_DL_CACHE == 'true' }}
+        uses: actions/cache/restore@main
+        with:
+          key: ${{env.WRT_DL_CACHE_KEY}}
+          restore-keys: ${{env.WRT_DL_CACHE_PREFIX}}-
+          path: ./wrt/dl
 
       - name: 更新 Feeds
         run: |
@@ -233,6 +264,22 @@ jobs:
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: 准备还原的构建缓存
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_IGNORE_CACHE != 'true' && (steps.cache-restore.outputs.cache-matched-key != '' || steps.dl-cache-restore.outputs.cache-matched-key != '') }}
+        run: |
+          if [ "${{ steps.cache-restore.outputs.cache-matched-key }}" != "" ]; then
+            find "./wrt/staging_dir" -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
+              find "$DIR" -type f -exec touch {} +
+            done
+            mkdir -p ./wrt/tmp
+            echo "1" > ./wrt/tmp/.build
+            echo "restored tool cache: ${{steps.cache-restore.outputs.cache-matched-key}}"
+          fi
+
+          if [ "${{ steps.dl-cache-restore.outputs.cache-matched-key }}" != "" ]; then
+            echo "restored dl cache: ${{steps.dl-cache-restore.outputs.cache-matched-key}} (exact=${{steps.dl-cache-restore.outputs.cache-hit}})"
+          fi
 
       - name: 自定义软件包
         run: |
@@ -243,16 +290,33 @@ jobs:
           $GITHUB_WORKSPACE/Scripts/Handles.sh
           $GITHUB_WORKSPACE/.github/scripts/prepare-i2c-tools.sh
 
-      - name: 集成 Nikki Concord 预编译版本
-        if: ${{ env.WRT_NIKKI_CONCORD == 'true' }}
+      - name: 集成 Nikki + Concord
+        if: ${{ env.WRT_NIKKI_CONCORD == '2-luci-app-nikki-concord' || env.WRT_NIKKI_CONCORD == '3-luci-app-nikki' }}
         run: |
           cd ./wrt/
-          # Nikki Concord：加入 OpenWrt package tree
-          mkdir -p ./package/custom
-          cp -a "$GITHUB_WORKSPACE/files/package/custom/luci-app-nikki-concord" ./package/custom/
-          # Nikki Concord：通过预编译 A53 IPK 封装集成，自动追踪上游 Latest Release
-          echo "CONFIG_PACKAGE_luci-app-nikki-concord=y" >> .config
-          echo "Nikki Concord 启用 (最新上游版本)"
+          if [ "$WRT_NIKKI_CONCORD" = "2-luci-app-nikki-concord" ]; then
+            # 本仓库自带包：通过预编译 A53 IPK 封装集成，自动追踪上游 Latest Release
+            mkdir -p ./package/custom
+            cp -a "$GITHUB_WORKSPACE/files/package/custom/luci-app-nikki-concord" ./package/custom/
+            echo "CONFIG_PACKAGE_luci-app-nikki-concord=y" >> .config
+            # core.sh 以 -d /etc/nikkic/run/core 启动内核
+            RUN_DIR="./files/etc/nikkic/run/core"
+          else
+            # OpenWrt-nikki 改 Concord 核心（源码由 Packages.sh 拉取），依赖自动带上 nikki / concord
+            echo "CONFIG_PACKAGE_luci-app-nikki=y" >> .config
+            # nikki.init 以 -d /etc/nikki/run 启动内核
+            RUN_DIR="./files/etc/nikki/run"
+          fi
+
+          # 预置 Country.mmdb 到内核运行目录
+          mkdir -p "$RUN_DIR"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
+            -o "$RUN_DIR/Country.mmdb"
+          test -s "$RUN_DIR/Country.mmdb"
+          chmod 644 "$RUN_DIR/Country.mmdb"
+          ls -lh "$RUN_DIR/Country.mmdb"
+          echo "$WRT_NIKKI_CONCORD 启用 + Country.mmdb 已预置"
 
       - name: 自定义设置
         run: |
@@ -278,7 +342,7 @@ jobs:
         if: ${{ env.WRT_TEST != 'true' }}
         run: |
           cd ./wrt/
-          cp -f "$GITHUB_WORKSPACE/files/310-mtd-xtx.patch" "target/linux/taurus/patches-6.18/310-mtd-xtx.patch"
+          # cp -f "$GITHUB_WORKSPACE/files/310-mtd-xtx.patch" "target/linux/taurus/patches-6.18/310-mtd-xtx.patch"
 
           # 修改 PON 线路协议：不管原来是什么值，统一替换为所选的 xgpon / epon-d10g
           PON_CFG="feeds/rtl9617c/rtl9617c-pon-control/files/etc/config/pon"
@@ -289,7 +353,6 @@ jobs:
           else
             echo "::warning::未找到 $PON_CFG，PON 线路协议未修改"
           fi
-
 
       - name: 准备 Rust 工具链
         if: ${{ env.WRT_TEST != 'true' }}
@@ -304,6 +367,15 @@ jobs:
           cd ./wrt/
 
           make download -j$(nproc)
+          find dl -size -1024c -type f -delete 2>/dev/null || true
+
+      - name: 保存 dl 缓存
+        if: ${{ env.WRT_TEST != 'true' && env.WRT_ENABLE_DL_CACHE == 'true' && steps.dl-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@main
+        continue-on-error: true
+        with:
+          key: ${{env.WRT_DL_CACHE_KEY}}
+          path: ./wrt/dl
 
       - name: 编译固件
         if: ${{ env.WRT_TEST != 'true' }}
@@ -334,6 +406,7 @@ jobs:
       - name: 保存构建缓存
         if: ${{ env.WRT_TEST != 'true' && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@main
+        continue-on-error: true
         with:
           key: ${{env.WRT_CACHE_KEY}}
           path: |
@@ -429,7 +502,7 @@ jobs:
             WIFI密码：${{env.WRT_WORD}}
 
             内核版本：${{env.WRT_KVER}}
-            Nikki-Concord：${{env.WRT_NIKKI_CONCORD}}
+            Nikki：${{env.WRT_NIKKI_CONCORD}}
             插件列表：${{env.WRT_LIST}}
 
   cache-rollover:
@@ -445,29 +518,47 @@ jobs:
       GH_REPO: ${{github.repository}}
       WRT_CACHE_PREFIX: ${{needs.core.outputs.cache_prefix}}
       WRT_CACHE_KEY: ${{needs.core.outputs.cache_key}}
+      WRT_DL_CACHE_PREFIX: ${{needs.core.outputs.dl_cache_prefix}}
+      WRT_DL_CACHE_KEY: ${{needs.core.outputs.dl_cache_key}}
+      WRT_ENABLE_DL_CACHE: ${{ inputs.ENABLE_DL_CACHE != false }}
     steps:
       - name: Roll Build Cache
         run: |
           set -euo pipefail
 
-          CURRENT_CACHE_KEYS=$(gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_KEY" --ref "$GITHUB_REF" --limit 100 --json key --jq '.[].key')
-          CURRENT_CACHE_FOUND=0
-          while IFS= read -r CACHE_KEY; do
-            if [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ]; then
-              CURRENT_CACHE_FOUND=1
-              break
+          roll_cache() {
+            local LABEL="$1"
+            local PREFIX="$2"
+            local CURRENT_KEY="$3"
+
+            [ -n "$PREFIX" ] && [ -n "$CURRENT_KEY" ] || return 0
+
+            local CURRENT_CACHE_KEYS
+            CURRENT_CACHE_KEYS=$(gh cache list --repo "$GH_REPO" --key "$CURRENT_KEY" --ref "$GITHUB_REF" --limit 100 --json key --jq '.[].key')
+            local FOUND=0
+            while IFS= read -r CACHE_KEY; do
+              if [ "$CACHE_KEY" = "$CURRENT_KEY" ]; then
+                FOUND=1
+                break
+              fi
+            done <<< "$CURRENT_CACHE_KEYS"
+
+            if [ "$FOUND" -ne 1 ]; then
+              echo "skip $LABEL cache rollover: current cache ($CURRENT_KEY) is not available yet"
+              return 0
             fi
-          done <<< "$CURRENT_CACHE_KEYS"
 
-          if [ "$CURRENT_CACHE_FOUND" -ne 1 ]; then
-            echo "skip cache rollover: current cache is not available yet"
-            exit 0
+            gh cache list --repo "$GH_REPO" --key "$PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key --jq '.[] | [.id, .key] | @tsv' |
+              while IFS=$'\t' read -r CACHE_ID CACHE_KEY; do
+                [ -n "$CACHE_ID" ] || continue
+                [ "$CACHE_KEY" = "$CURRENT_KEY" ] && continue
+                gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
+                  echo "warning: failed to delete $LABEL cache $CACHE_ID ($CACHE_KEY)"
+              done
+          }
+
+          roll_cache "tool" "$WRT_CACHE_PREFIX" "$WRT_CACHE_KEY"
+
+          if [ "$WRT_ENABLE_DL_CACHE" = "true" ]; then
+            roll_cache "dl" "$WRT_DL_CACHE_PREFIX" "$WRT_DL_CACHE_KEY"
           fi
-
-          gh cache list --repo "$GH_REPO" --key "$WRT_CACHE_PREFIX-" --ref "$GITHUB_REF" --limit 100 --json id,key --jq '.[] | [.id, .key] | @tsv' |
-            while IFS=$'\t' read -r CACHE_ID CACHE_KEY; do
-              [ -n "$CACHE_ID" ] || continue
-              [ "$CACHE_KEY" = "$WRT_CACHE_KEY" ] && continue
-              gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
-                echo "warning: failed to delete cache $CACHE_ID ($CACHE_KEY)"
-            done

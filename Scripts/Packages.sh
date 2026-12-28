@@ -59,13 +59,17 @@ UPDATE_PACKAGE "luci-theme-carbon" "mrjoechen/luci-theme-carbon" "main"
 UPDATE_PACKAGE "luci-theme-xxstyle" "xxosdev/luci-theme-xxstyle" "main"
 
 # honk代理 两选一
-#UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
-#UPDATE_PACKAGE "vmlinux-btf" "QiuSimons/vmlinux-btf" "master"
-UPDATE_PACKAGE "openwrt-honk" "kenzok8/openwrt-honk" "main"
+UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
+UPDATE_PACKAGE "vmlinux-btf" "QiuSimons/vmlinux-btf" "master"
+#UPDATE_PACKAGE "openwrt-honk" "kenzok8/openwrt-honk" "main"
 
 
 # UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
-# UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
+# nikki改concord核心
+# RTL9617C：仅 NIKKI_CONCORD 选 3 时拉取；其他工作流未设置该变量，照常拉取
+if [[ -z "${WRT_NIKKI_CONCORD:-}" || "$WRT_NIKKI_CONCORD" == "3-luci-app-nikki" ]]; then
+	UPDATE_PACKAGE "nikki" "getmings/OpenWrt-nikki" "nikki-concord"
+fi
 
 UPDATE_PACKAGE "openclash" "vernesong/OpenClash" "dev" "pkg"
 #UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "main" "pkg"
